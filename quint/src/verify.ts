@@ -17,7 +17,7 @@ import chalk from 'chalk'
 import { QuintEx, QuintModule } from './ir/quintIr'
 import { ApalacheResult, ServerEndpoint, connect, createConfig, fetchApalache } from './apalache'
 import { TlcResult, loadTlcConfig, verify as runTlc } from './tlc'
-import { verify as runManyan } from './manyan'
+import { verify as runManyan, verifyIr as runManyanIr } from './manyan'
 import { apalacheSpecJson, compileToTlaplus } from './compileToTlaplus'
 import { convertInit } from './ir/initToPredicate'
 import { findTlaplusNameCollisions } from './tlaplusNames'
@@ -103,45 +103,55 @@ async function verifyWithTlaBackend(
     })
   }
 
-  if (verbosity.hasProgress(verbosityLevel)) {
-    console.log(chalk.green(tag) + ' Compiling to TLA+ (via Apalache)...')
-  }
+  // The model checked with invariants: through Manyan's IR in process, or
+  // as TLA+ text that Apalache writes.
+  let check: (invariants: string[], hasTemporal: boolean) => Promise<TlcResult<void>>
+  if (label === 'Manyan' && args.manyanIr) {
+    if (verbosity.hasProgress(verbosityLevel)) {
+      console.log(chalk.green(tag) + " Checking through Manyan's IR, in process...\n")
+    }
+    const module = verifyingFlat.value.modules[0]
+    check = (invariants, hasTemporal) =>
+      runManyanIr(module, prev.main!, invariants, hasTemporal, prev.sourceMap, verbosityLevel)
+  } else {
+    if (verbosity.hasProgress(verbosityLevel)) {
+      console.log(chalk.green(tag) + ' Compiling to TLA+ (via Apalache)...')
+    }
 
-  const tlaResult = await compileToTlaplus(
-    args.serverEndpoint,
-    args.apalacheVersion,
-    verifyingFlat.value,
-    verbosityLevel
-  )
+    const tlaResult = await compileToTlaplus(
+      args.serverEndpoint,
+      args.apalacheVersion,
+      verifyingFlat.value,
+      verbosityLevel
+    )
 
-  if (tlaResult.isLeft()) {
-    return cliErr(tlaResult.value.explanation, { ...verifying, errors: tlaResult.value.errors })
-  }
+    if (tlaResult.isLeft()) {
+      return cliErr(tlaResult.value.explanation, { ...verifying, errors: tlaResult.value.errors })
+    }
 
-  const tlcRuntimeConfig = loadTlcConfig(args.tlcConfig)
+    const tlcRuntimeConfig = loadTlcConfig(args.tlcConfig)
 
-  // Ensure the Apalache distribution is available locally (for TLC's JAR and Apalache TLA+ modules)
-  const distResult = await fetchApalache(args.apalacheVersion, verbosityLevel)
-  if (distResult.isLeft()) {
-    return cliErr('error', { ...verifying, errors: distResult.value.errors })
-  }
+    // Ensure the Apalache distribution is available locally (for TLC's JAR and Apalache TLA+ modules)
+    const distResult = await fetchApalache(args.apalacheVersion, verbosityLevel)
+    if (distResult.isLeft()) {
+      return cliErr('error', { ...verifying, errors: distResult.value.errors })
+    }
 
-  if (verbosity.hasProgress(verbosityLevel)) {
-    console.log(chalk.green(tag) + ` Running ${label} model checker...\n`)
+    if (verbosity.hasProgress(verbosityLevel)) {
+      console.log(chalk.green(tag) + ` Running ${label} model checker...\n`)
+    }
+    const tlaCode = tlaResult.value
+    check = (invariants, hasTemporal) =>
+      runChecker(
+        { tlaCode, moduleName: prev.main!, invariants, hasTemporal },
+        args.apalacheVersion,
+        tlcRuntimeConfig,
+        verbosityLevel
+      )
   }
 
   const startMs = Date.now()
-  const tlcResult = await runChecker(
-    {
-      tlaCode: tlaResult.value,
-      moduleName: prev.main!,
-      invariants: firstPassInvariants(prev),
-      hasTemporal: !!args.temporal,
-    },
-    args.apalacheVersion,
-    tlcRuntimeConfig,
-    verbosityLevel
-  )
+  const tlcResult = await check(firstPassInvariants(prev), !!args.temporal)
 
   const stopping = prev.stoppingObservations.map(i => prev.observations[i])
   const unreached = 'No reachable state satisfies'
@@ -157,19 +167,9 @@ async function verifyWithTlaBackend(
   }
 
   const result = processTlcResult(tlcResult, startMs, verbosityLevel, verifying, label)
-  const tlaCode = tlaResult.value
-  return searchObservationsOnceVerified(prev, verbosityLevel, result, tag, unreached, async remaining => {
-    const config = {
-      tlaCode,
-      moduleName: prev.main!,
-      invariants: remaining.map(observationInvariantName),
-      hasTemporal: false,
-    }
-    return tlcObservationRound(
-      await runChecker(config, args.apalacheVersion, tlcRuntimeConfig, verbosityLevel),
-      remaining
-    )
-  })
+  return searchObservationsOnceVerified(prev, verbosityLevel, result, tag, unreached, async remaining =>
+    tlcObservationRound(await check(remaining.map(observationInvariantName), false), remaining)
+  )
 }
 
 /**

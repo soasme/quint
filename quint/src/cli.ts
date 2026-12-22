@@ -442,6 +442,11 @@ const verifyCmd = {
         choices: ['apalache', 'tlc', 'manyan', 'veil'],
         default: 'apalache',
       })
+      .option('manyan-ir', {
+        desc: "with --backend manyan, build the model in Manyan's IR and check it in this process, with no Apalache and no TLA+ text (experimental)",
+        type: 'boolean',
+        default: false,
+      })
       .option('tlc-config', {
         desc: 'path to a TLC configuration file (in JSON)',
         type: 'string',

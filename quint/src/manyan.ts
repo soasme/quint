@@ -18,7 +18,19 @@ import os from 'os'
 import path from 'path'
 import { manyanDistDir } from './config'
 import { downloadAndUnpack, installAtomically } from './download'
-import { TlcConfig, TlcResult, TlcRuntimeConfig, findApalacheJar, generateCfg, runTlaChecker, tlcErr } from './tlc'
+import {
+  TlcConfig,
+  TlcResult,
+  TlcRuntimeConfig,
+  findApalacheJar,
+  findViolatedInvariant,
+  generateCfg,
+  runTlaChecker,
+  tlcErr,
+} from './tlc'
+import { QuintModule } from './ir/quintIr'
+import { SourceMap } from './parsing/quintParserFrontend'
+import { Untranslatable, loadManyan, quintToManyan } from './manyanIr'
 
 export const DEFAULT_MANYAN_VERSION = '0.33.2'
 const DEFAULT_WORKERS: number | 'auto' = 'auto'
@@ -126,4 +138,41 @@ export async function verify(
     verbosityLevel,
     'Manyan'
   )
+}
+
+/**
+ * Check the flattened `module` through Manyan's IR, in this process: no
+ * Apalache, no TLA+ text and no Manyan executable. As verify, but from
+ * the Quint module itself.
+ */
+export async function verifyIr(
+  module: QuintModule,
+  moduleName: string,
+  invariants: string[],
+  hasTemporal: boolean,
+  sourceMap: SourceMap,
+  verbosityLevel: number = 2
+): Promise<TlcResult<void>> {
+  let ir
+  try {
+    ir = quintToManyan(
+      await loadManyan(),
+      module,
+      moduleName,
+      invariants,
+      sourceMap,
+      hasTemporal ? ['q::temporalProps'] : []
+    )
+  } catch (e) {
+    return left(
+      tlcErr(e instanceof Untranslatable ? `Manyan's IR has no translation of ${e.message}` : String(e), false)
+    )
+  }
+  const { status, output, error, at } = await ir.check(['-deadlock'])
+  if (verbosityLevel >= 2) process.stdout.write(output)
+  if (status === 0) return right(undefined)
+  if (status >= 10 && status <= 14)
+    return left(tlcErr('found a counterexample', true, findViolatedInvariant(output, invariants)))
+  const where = at ? ` (at ${at.line}:${at.col} of the Quint source)` : ''
+  return left(tlcErr(`Manyan error${where}: ${error ?? 'see output above'}`, false))
 }
