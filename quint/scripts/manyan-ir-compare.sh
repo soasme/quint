@@ -16,6 +16,19 @@ module counter {
   val inv = x < 3
 }
 QNT
+cat > $S/lists.qnt <<'QNT'
+module lists {
+  var x: int
+  action init = x' = 0
+  action step = x' = (x + 1) % 3
+  val inv = and {
+    List(1, 2, 3).foldr(0, (a, acc) => a - acc) == 2,
+    List(1, 2).in(allListsUpTo(Set(1, 2), 2)),
+    allListsUpTo(Set(1), 2).size() == 3,
+    List(3, 1).in(allLists(Set(1, 3))),
+  }
+}
+QNT
 # By design: action labels and locations in messages (TLA+ text's against
 # Quint's), the order of a state's variables (Apalache's against Quint's),
 # and the IR path's error line, which quotes the message with its place.
@@ -44,3 +57,4 @@ run binsearch_temporal --main BinSearch10 --temporal Progress $E/classic/sequent
 run twophase --main two_phase_commit_3 $E/classic/distributed/TwoPhaseCommit/two_phase_commit.qnt
 run twophase_temporal --main two_phase_commit_3 --temporal commitStays $E/classic/distributed/TwoPhaseCommit/two_phase_commit.qnt
 run ewd840 $E/classic/distributed/ewd840/ewd840.qnt
+run lists --invariant inv $S/lists.qnt

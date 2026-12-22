@@ -212,6 +212,34 @@ export function quintToManyan(
           l = ex(a[0])
         return call('ApaFoldSeqLeft', [f, init, l])
       }
+      case 'foldr': {
+        // LET l == ..., f(x, acc) == ..., r[i \in 0..Len(l)] == IF i = 0 THEN init ELSE f(l[Len(l) - i + 1], r[i - 1])
+        // IN r[Len(l)]: f(l[1], f(l[2], ... f(l[n], init)))
+        const [l, f, r, i] = ['l', 'f', 'r', 'i'].map(n => `q__${n}${fresh++}`)
+        const { params, body } = operator(a[2], 2)
+        const fDef = ir.define(f, params.map(p => ir.param(p, 0)), body())
+        const lDef = ir.define(l, [], ex(a[0]))
+        const len = () => ir.call('Len', [ir.name(l)])
+        const back = ir.call('+', [ir.call('-', [len(), ir.name(i)]), ir.int(1)])
+        const step = ir.call(f, [ir.op(ir.APPLY, [ir.name(l), back]), ir.op(ir.APPLY, [ir.name(r), ir.call('-', [ir.name(i), ir.int(1)])])])
+        const zero = ir.op(ir.EQ, [ir.name(i), ir.int(0)])
+        const rec = ir.if(zero, ex(a[1]), step)
+        const rDef = ir.function_def(r, [ir.bounds([i], 0, ir.call('..', [ir.int(0), len()]))], rec)
+        locate(e.id)
+        return ir.let([lDef, fDef, rDef], ir.op(ir.APPLY, [ir.name(r), len()]))
+      }
+      case 'allLists':
+        return call('Seq', args())
+      case 'allListsUpTo': {
+        // UNION {[1..m -> S] : m \in 0..n}
+        const m = `q__${fresh++}`,
+          s = ex(a[0]),
+          n = ex(a[1])
+        locate(e.id)
+        const lists = ir.op(ir.FUNCTION_SET, [ir.call('..', [ir.int(1), ir.name(m)]), s])
+        const all = ir.bind(ir.MAP, [ir.bounds([m], 0, ir.call('..', [ir.int(0), n]))], lists)
+        return ir.op(ir.UNION, [all])
+      }
       case 'Int':
         return call('Int', [])
       case 'Nat':
@@ -402,9 +430,18 @@ export function quintToManyan(
     }
   }
 
+  // How many arguments name is applied to in e: an operator parameter's arity, 0 if none.
+  const arity = (e: QuintEx, name: string): number => {
+    if (e.kind === 'app') return Math.max(e.opcode === name ? e.args.length : 0, ...e.args.map(x => arity(x, name)))
+    if (e.kind === 'lambda') return arity(e.expr, name)
+    if (e.kind === 'let') return Math.max(arity(e.opdef.expr, name), arity(e.expr, name))
+    return 0
+  }
+
   const definition = (d: QuintOpDef): Node => {
     if (d.expr.kind === 'lambda') {
-      const params = d.expr.params.map(p => ir.param(tlaplusName(p.name), 0)),
+      const body0 = d.expr.expr
+      const params = d.expr.params.map(p => ir.param(tlaplusName(p.name), arity(body0, p.name))),
         body = ex(d.expr.expr)
       locate(d.id)
       return ir.define(tlaplusName(d.name), params, body)
